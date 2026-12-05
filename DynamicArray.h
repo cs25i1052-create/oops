@@ -2,6 +2,7 @@
 #define DYNAMICARRAY_H
 
 #include <iostream>
+#include "Exceptions.h"
 using namespace std;
 
 template <typename T>

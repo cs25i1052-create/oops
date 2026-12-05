@@ -1,7 +1,8 @@
 #ifndef EXPLORER_H
 #define EXPLORER_H
 
-#include "Item.h"
+#include "File.h"
+#include "Folder.h"
 
 bool compareByName(const Item *a, const Item *b);
 bool compareBySize(const Item *a, const Item *b);
@@ -19,9 +20,9 @@ private:
     static const int MSG_ERROR = 2;
     static const int MSG_INFO = 3;
 
-    Item *root;
-    Item *currentFolder;
-    Item *trashFolder;
+    Folder *root;
+    Folder *currentFolder;
+    Folder *trashFolder;
 
     Item *clipboardItems[MAX_SEL];
     int clipboardCount;
@@ -36,12 +37,19 @@ private:
     string lastMessage;
     int lastMessageType;
 
+    DynamicArray<string> historyText;
+    DynamicArray<DateTime> historyTime;
+
+    DateTime getCurrentDateTime() const;
+
+    Folder *asFolder(Item *item) const;
+    const Folder *asFolder(const Item *item) const;
     bool isValidName(const string &name) const;
     Item *resolvePath(const string &path) const;
     bool isSelfOrDescendant(const Item *ancestor, const Item *node) const;
     string intToString(int num) const;
     bool isAllDigits(const string &text) const;
-    string getUniqueName(const Item *folder, const string &baseName) const;
+    string getUniqueName(const Folder *folder, const string &baseName) const;
 
     void clearSelection();
     bool isItemSelected(const Item *item) const;
@@ -72,7 +80,7 @@ private:
     void showDashboardHelp() const;
 
     void printTreeRecursive(const Item *node, string prefix, bool isLast) const;
-    void searchRecursive(const Item *node, const string &target, string currentPath, int &foundCount) const;
+    void searchRecursive(const Folder *node, const string &target, string currentPath, int &foundCount) const;
 
 public:
     Explorer();
@@ -107,6 +115,7 @@ public:
     void editFileContent(const string &fileName);
     void readFileContent(const string &fileName) const;
     void showItemInfo(const string &name) const;
+    void showHistory() const;
     void showHelp() const;
 
     void sortCurrentFolder(bool (*cmp)(const Item *, const Item *), bool descending = false);

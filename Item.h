@@ -4,58 +4,44 @@
 #include <iostream>
 #include <cstring>
 #include "DateTime.h"
-#include "DynamicArray.h"
+#include "Exceptions.h"
 
 using namespace std;
+
+class Folder;
 
 class Item
 {
     friend ostream &operator<<(ostream &out, const Item &it);
-    friend istream &operator>>(istream &in, Item &it);
+    friend class Folder;
     friend class Explorer;
 
-private:
+protected:
     char name[50];
-    int isFolder;
-    char content[200];
-    int size;
-    int version;
-
+    Folder *parent;
     DateTime createdDate;
-    Item *parent;
-    DynamicArray<Item *> children;
 
+private:
     static int totalItems;
 
 public:
-    Item(const char *n = "root", int folder = 1, const char *txt = "");
+    Item(const char *n = "item");
     Item(const Item &other);
-    ~Item();
+    virtual ~Item();
 
     Item &setName(const char *newName);
-    Item &setContent(const char *newText);
 
     const char *getName() const;
-    int getIsFolder() const;
-    int getTotalSize() const;
-    int getChildCount() const;
     DateTime getDate() const;
-    Item *getParent() const;
-
-    int addChild(Item *child);
-    Item *findChild(const char *childName) const;
-    Item *removeChild(const char *childName);
-    int deleteChild(const char *childName);
+    Folder *getParent() const;
 
     const Item &operator=(const Item &other);
     bool operator==(const Item &other) const;
 
-    Item *operator[](int index) const;
-    Item &operator+=(Item *child);
-    Item operator+(const Item &other) const;
-
-    Item &operator++();
-    Item operator++(int);
+    virtual int getTotalSize() const = 0;
+    virtual void printDetails(ostream &out) const = 0;
+    virtual Item *clone() const = 0;
+    virtual const char *getType() const = 0;
 
     static int getTotalItems();
 };

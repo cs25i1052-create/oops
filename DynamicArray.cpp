@@ -13,14 +13,11 @@ int DynamicArray<T>::arrayCount = 0;
 template <typename T>
 DynamicArray<T>::DynamicArray(int size)
 {
-    if (size > 0)
+    if (size <= 0)
     {
-        capacity = size;
+        throw FSException("Invalid array size");
     }
-    else
-    {
-        capacity = 4;
-    }
+    capacity = size;
     count = 0;
     aptr = new T[capacity];
     arrayCount = arrayCount + 1;
@@ -105,8 +102,7 @@ T &DynamicArray<T>::operator[](int index)
 {
     if (index < 0 || index >= count)
     {
-        cout << "Error: Index out of range" << endl;
-        return aptr[0];
+        throw IndexOutOfRangeException("Index out of range");
     }
     return aptr[index];
 }
@@ -116,8 +112,7 @@ const T &DynamicArray<T>::operator[](int index) const
 {
     if (index < 0 || index >= count)
     {
-        cout << "Error: Index out of range" << endl;
-        return aptr[0];
+        throw IndexOutOfRangeException("Index out of range");
     }
     return aptr[index];
 }
@@ -154,7 +149,7 @@ bool DynamicArray<T>::removeAt(int index)
 {
     if (index < 0 || index >= count)
     {
-        return false;
+        throw IndexOutOfRangeException("Index out of range");
     }
 
     for (int i = index; i < count - 1; i++)
@@ -169,15 +164,13 @@ bool DynamicArray<T>::removeAt(int index)
 template <typename T>
 void DynamicArray<T>::swap(int i, int j)
 {
-    if (i >= 0 && i < count)
+    if (i < 0 || i >= count || j < 0 || j >= count)
     {
-        if (j >= 0 && j < count)
-        {
-            T temp = aptr[i];
-            aptr[i] = aptr[j];
-            aptr[j] = temp;
-        }
+        throw IndexOutOfRangeException("Index out of range");
     }
+    T temp = aptr[i];
+    aptr[i] = aptr[j];
+    aptr[j] = temp;
 }
 
 template <typename T>

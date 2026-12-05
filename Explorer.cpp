@@ -1,5 +1,6 @@
 #include "Explorer.h"
 #include <cctype>
+#include <ctime>
 
 const string CLR_RESET = "\033[0m";
 const string CLR_HEADER = "\033[1;37;44m";
@@ -48,19 +49,21 @@ bool compareByDate(const Item *a, const Item *b)
 
 bool compareByType(const Item *a, const Item *b)
 {
-    if (a->getIsFolder() != b->getIsFolder())
+    bool aIsFolder = (dynamic_cast<const Folder *>(a) != nullptr);
+    bool bIsFolder = (dynamic_cast<const Folder *>(b) != nullptr);
+    if (aIsFolder != bIsFolder)
     {
-        return !a->getIsFolder();
+        return !aIsFolder;
     }
     return compareByName(a, b);
 }
 
 Explorer::Explorer()
 {
-    root = new Item("/", 1, "");
+    root = new Folder("/");
     currentFolder = root;
 
-    trashFolder = new Item(".Trash", 1, "");
+    trashFolder = new Folder(".Trash");
     *root += trashFolder;
 
     clipboardCount = 0;
@@ -82,6 +85,16 @@ Explorer::Explorer()
 Explorer::~Explorer()
 {
     delete root;
+}
+
+Folder *Explorer::asFolder(Item *item) const
+{
+    return dynamic_cast<Folder *>(item);
+}
+
+const Folder *Explorer::asFolder(const Item *item) const
+{
+    return dynamic_cast<const Folder *>(item);
 }
 
 void Explorer::clearSelection()
@@ -195,10 +208,22 @@ void Explorer::ensureVisible(int oneBasedIndex)
     clampScroll();
 }
 
+DateTime Explorer::getCurrentDateTime() const
+{
+    time_t now = time(NULL);
+    tm *t = localtime(&now);
+    return DateTime(t->tm_mon + 1, t->tm_mday, t->tm_year + 1900, t->tm_hour, t->tm_min);
+}
+
 void Explorer::setMessage(const string &msg, int type)
 {
     lastMessage = msg;
     lastMessageType = type;
+    if (type == MSG_SUCCESS)
+    {
+        historyText.pushBack(msg);
+        historyTime.pushBack(getCurrentDateTime());
+    }
 }
 
 void Explorer::printLastMessage() const
@@ -317,12 +342,15 @@ Item *Explorer::resolvePath(const string &path) const
         }
         else
         {
-            node = node->findChild(part.c_str());
+            Folder *dir = asFolder(node);
+            if (dir == nullptr)
+                return nullptr;
+            node = dir->findChild(part.c_str());
         }
 
         if (node == nullptr)
             return nullptr;
-        if (!node->getIsFolder() && i < len)
+        if (asFolder(node) == nullptr && i < len)
             return nullptr;
     }
     return node;
@@ -366,7 +394,7 @@ bool Explorer::isAllDigits(const string &text) const
     return true;
 }
 
-string Explorer::getUniqueName(const Item *folder, const string &baseName) const
+string Explorer::getUniqueName(const Folder *folder, const string &baseName) const
 {
     if (folder->findChild(baseName.c_str()) == nullptr)
     {
@@ -418,9 +446,10 @@ string Explorer::getPreviewText(const Item *item) const
 {
     if (item == nullptr)
         return "";
-    if (item->getIsFolder())
+    const Folder *folder = asFolder(item);
+    if (folder != nullptr)
     {
-        int cnt = item->children.getSize();
+        int cnt = folder->children.getSize();
         if (cnt == 0)
             return "(Empty folder)";
         string summary = "Contains " + intToString(cnt) + " item(s): ";
@@ -428,8 +457,8 @@ string Explorer::getPreviewText(const Item *item) const
         {
             if (i > 0)
                 summary += ", ";
-            summary += item->children[i]->getName();
-            if (item->children[i]->getIsFolder())
+            summary += folder->children[i]->getName();
+            if (asFolder(folder->children[i]) != nullptr)
                 summary += "/";
             if (summary.length() > 55)
             {
@@ -439,16 +468,17 @@ string Explorer::getPreviewText(const Item *item) const
         }
         return summary;
     }
-    if (strlen(item->content) == 0)
+    const File *file = dynamic_cast<const File *>(item);
+    if (file == nullptr || strlen(file->content) == 0)
     {
         return "(Empty file)";
     }
     string preview = "";
-    int len = strlen(item->content);
+    int len = strlen(file->content);
     int limit = (len < 60) ? len : 60;
     for (int i = 0; i < limit; i++)
     {
-        char c = item->content[i];
+        char c = file->content[i];
         if (c == '\n' || c == '\r' || c == '\t')
         {
             preview += ' ';
@@ -511,17 +541,16 @@ bool Explorer::createFolder(const string &folderName)
         setMessage("Invalid folder name (1-49 chars, no '/', '.', '..', or '.Trash')!", MSG_ERROR);
         return false;
     }
-    if (currentFolder->findChild(folderName.c_str()) != nullptr)
+    Folder *newFolder = new Folder(folderName.c_str());
+    newFolder->createdDate = getCurrentDateTime();
+    try
     {
-        setMessage(string("Item '") + folderName + "' already exists in this folder!", MSG_ERROR);
-        return false;
+        *currentFolder += newFolder;
     }
-    Item *newFolder = new Item(folderName.c_str(), 1);
-    *currentFolder += newFolder;
-    if (newFolder->getParent() != currentFolder)
+    catch (const FSException &e)
     {
         delete newFolder;
-        setMessage("Failed to create folder!", MSG_ERROR);
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
         return false;
     }
     ensureVisible(getVisibleCount());
@@ -546,17 +575,16 @@ bool Explorer::createFile(const string &fileName, const string &initialContent)
         setMessage("Content is too long (must be under 200 characters)!", MSG_ERROR);
         return false;
     }
-    if (currentFolder->findChild(fileName.c_str()) != nullptr)
+    File *newFile = new File(fileName.c_str(), initialContent.c_str());
+    newFile->createdDate = getCurrentDateTime();
+    try
     {
-        setMessage(string("Item '") + fileName + "' already exists in this folder!", MSG_ERROR);
-        return false;
+        *currentFolder += newFile;
     }
-    Item *newFile = new Item(fileName.c_str(), 0, initialContent.c_str());
-    *currentFolder += newFile;
-    if (newFile->getParent() != currentFolder)
+    catch (const FSException &e)
     {
         delete newFile;
-        setMessage("Failed to create file!", MSG_ERROR);
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
         return false;
     }
     ensureVisible(getVisibleCount());
@@ -581,12 +609,13 @@ bool Explorer::openFolder(const string &path)
         setMessage(string("Folder '") + path + "' not found.", MSG_ERROR);
         return false;
     }
-    if (!target->getIsFolder())
+    Folder *targetFolder = asFolder(target);
+    if (targetFolder == nullptr)
     {
         setMessage(string("'") + path + "' is a file, not a folder!", MSG_ERROR);
         return false;
     }
-    currentFolder = target;
+    currentFolder = targetFolder;
     clearSelection();
     scrollOffset = 0;
     if (currentFolder == root)
@@ -652,7 +681,7 @@ void Explorer::listCurrentFolder(bool showDetails) const
         Item *child = (*currentFolder)[i];
         if (strcmp(child->getName(), ".Trash") == 0)
             continue;
-        if (child->getIsFolder())
+        if (asFolder(child) != nullptr)
         {
             cout << "  " << index++ << ". " << blue;
             if (showDetails)
@@ -670,7 +699,7 @@ void Explorer::listCurrentFolder(bool showDetails) const
     for (int i = 0; i < currentFolder->getChildCount(); i++)
     {
         Item *child = (*currentFolder)[i];
-        if (!child->getIsFolder())
+        if (asFolder(child) == nullptr)
         {
             cout << "  " << index++ << ". " << white;
             if (showDetails)
@@ -688,15 +717,26 @@ void Explorer::listCurrentFolder(bool showDetails) const
 
 void Explorer::printTreeRecursive(const Item *node, string prefix, bool isLast) const
 {
-    cout << prefix << (isLast ? "└── " : "├── ")
-         << node->getName() << (node->getIsFolder() ? "/" : "")
-         << " (" << node->getTotalSize() << " B, v" << node->version << ")\n";
+    const Folder *folder = asFolder(node);
+    const File *file = dynamic_cast<const File *>(node);
 
-    string nextPrefix = prefix + (isLast ? "    " : "│   ");
-    for (int i = 0; i < node->getChildCount(); i++)
+    cout << prefix << (isLast ? "└── " : "├── ")
+         << node->getName() << (folder != nullptr ? "/" : "")
+         << " (" << node->getTotalSize() << " B";
+    if (file != nullptr)
     {
-        bool lastChild = (i == node->getChildCount() - 1);
-        printTreeRecursive((*node)[i], nextPrefix, lastChild);
+        cout << ", v" << file->getVersion();
+    }
+    cout << ")\n";
+
+    if (folder != nullptr)
+    {
+        string nextPrefix = prefix + (isLast ? "    " : "│   ");
+        for (int i = 0; i < folder->getChildCount(); i++)
+        {
+            bool lastChild = (i == folder->getChildCount() - 1);
+            printTreeRecursive((*folder)[i], nextPrefix, lastChild);
+        }
     }
 }
 
@@ -724,7 +764,7 @@ void Explorer::showFullTree() const
     cout << "=============================================\n";
 }
 
-void Explorer::searchRecursive(const Item *node, const string &target, string currentPath, int &foundCount) const
+void Explorer::searchRecursive(const Folder *node, const string &target, string currentPath, int &foundCount) const
 {
     for (int i = 0; i < node->getChildCount(); i++)
     {
@@ -738,9 +778,10 @@ void Explorer::searchRecursive(const Item *node, const string &target, string cu
             cout << "  Found: " << childPath << " -> " << *child << "\n";
             foundCount++;
         }
-        if (child->getIsFolder())
+        Folder *sub = asFolder(child);
+        if (sub != nullptr)
         {
-            searchRecursive(child, target, childPath, foundCount);
+            searchRecursive(sub, target, childPath, foundCount);
         }
     }
 }
@@ -790,14 +831,25 @@ bool Explorer::renameItem(const string &oldName, const string &newName)
         setMessage("New name is identical to the current name.", MSG_INFO);
         return false;
     }
-    if (currentFolder->findChild(newName.c_str()) != nullptr)
+    try
     {
-        setMessage(string("'") + newName + "' already exists!", MSG_ERROR);
+        target->setName(newName.c_str());
+    }
+    catch (const FSException &e)
+    {
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
         return false;
     }
-    target->setName(newName.c_str());
-    ++(*target);
-    setMessage(string("Renamed to '") + newName + "' (v" + intToString(target->version) + ").", MSG_SUCCESS);
+    File *file = dynamic_cast<File *>(target);
+    if (file != nullptr)
+    {
+        ++(*file);
+        setMessage(string("Renamed to '") + newName + "' (v" + intToString(file->getVersion()) + ").", MSG_SUCCESS);
+    }
+    else
+    {
+        setMessage(string("Renamed to '") + newName + "'.", MSG_SUCCESS);
+    }
     return true;
 }
 
@@ -814,8 +866,8 @@ bool Explorer::copyItem(const string &sourceName, const string &destFolderPath)
         setMessage(string("Source '") + sourceName + "' not found.", MSG_ERROR);
         return false;
     }
-    Item *dest = resolvePath(destFolderPath);
-    if (!dest || !dest->getIsFolder())
+    Folder *dest = asFolder(resolvePath(destFolderPath));
+    if (!dest)
     {
         setMessage(string("Destination folder '") + destFolderPath + "' is invalid.", MSG_ERROR);
         return false;
@@ -825,17 +877,16 @@ bool Explorer::copyItem(const string &sourceName, const string &destFolderPath)
         setMessage(string("Cannot copy '") + sourceName + "' into itself or its own subfolder!", MSG_ERROR);
         return false;
     }
-    if (dest->findChild(src->getName()) != nullptr)
-    {
-        setMessage(string("'") + dest->getName() + "' already contains '" + src->getName() + "'!", MSG_ERROR);
-        return false;
-    }
 
-    Item *deepClone = new Item(*src);
-    if (!dest->addChild(deepClone))
+    Item *deepClone = src->clone();
+    try
+    {
+        dest->addChild(deepClone);
+    }
+    catch (const FSException &e)
     {
         delete deepClone;
-        setMessage("Duplicate name or invalid destination folder!", MSG_ERROR);
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
         return false;
     }
     setMessage(string("Deep copied '") + sourceName + "' into '" + dest->getName() + "'.", MSG_SUCCESS);
@@ -849,14 +900,8 @@ bool Explorer::moveItem(const string &sourceName, const string &destFolderPath)
         setMessage("Cannot use '.Trash' in move operation!", MSG_ERROR);
         return false;
     }
-    Item *src = currentFolder->findChild(sourceName.c_str());
-    if (!src)
-    {
-        setMessage(string("Source item '") + sourceName + "' not found.", MSG_ERROR);
-        return false;
-    }
-    Item *dest = resolvePath(destFolderPath);
-    if (!dest || !dest->getIsFolder())
+    Folder *dest = asFolder(resolvePath(destFolderPath));
+    if (!dest)
     {
         setMessage(string("Destination folder '") + destFolderPath + "' not found.", MSG_ERROR);
         return false;
@@ -866,26 +911,24 @@ bool Explorer::moveItem(const string &sourceName, const string &destFolderPath)
         setMessage(string("'") + sourceName + "' is already in that folder.", MSG_INFO);
         return false;
     }
-    if (isSelfOrDescendant(src, dest))
+    Item *movingItem = nullptr;
+    try
     {
-        setMessage(string("Cannot move '") + sourceName + "' into itself or its own subfolder!", MSG_ERROR);
+        movingItem = currentFolder->removeChild(sourceName.c_str());
+    }
+    catch (const FSException &e)
+    {
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
         return false;
     }
-    if (dest->findChild(src->getName()) != nullptr)
+    try
     {
-        setMessage("Item with same name already exists in destination!", MSG_ERROR);
-        return false;
+        dest->addChild(movingItem);
     }
-    Item *movingItem = currentFolder->removeChild(sourceName.c_str());
-    if (!movingItem)
-    {
-        setMessage(string("Source item '") + sourceName + "' not found.", MSG_ERROR);
-        return false;
-    }
-    if (!dest->addChild(movingItem))
+    catch (const FSException &e)
     {
         currentFolder->addChild(movingItem);
-        setMessage(string("Move failed! Restored '") + sourceName + "' to original folder.", MSG_ERROR);
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
         return false;
     }
     removeSelection(movingItem);
@@ -908,15 +951,19 @@ bool Explorer::deleteItem(const string &name)
     }
 
     int beforeNodes = Item::getTotalItems();
-    if (currentFolder->deleteChild(name.c_str()))
+    try
     {
+        currentFolder->deleteChild(name.c_str());
         int afterNodes = Item::getTotalItems();
         clampScroll();
         setMessage(string("Deleted '") + name + "'. Memory freed for " + intToString(beforeNodes - afterNodes) + " node(s).", MSG_SUCCESS);
         return true;
     }
-    setMessage(string("Item '") + name + "' not found.", MSG_ERROR);
-    return false;
+    catch (const FSException &e)
+    {
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
+        return false;
+    }
 }
 
 bool Explorer::copyToClipboard(const string &name)
@@ -983,11 +1030,16 @@ bool Explorer::pasteClipboard()
                 continue;
             }
             string newName = getUniqueName(currentFolder, clip->getName());
-            Item *deepClone = new Item(*clip);
+            Item *deepClone = clip->clone();
             deepClone->setName(newName.c_str());
-            if (!currentFolder->addChild(deepClone))
+            try
+            {
+                currentFolder->addChild(deepClone);
+            }
+            catch (const FSException &e)
             {
                 delete deepClone;
+                setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
                 continue;
             }
             lastPastedName = newName;
@@ -1013,25 +1065,33 @@ bool Explorer::pasteClipboard()
             Item *clip = clipboardItems[i];
             if (clip == nullptr)
                 continue;
-            if (isSelfOrDescendant(clip, currentFolder))
-            {
-                setMessage("Cannot paste a folder into itself or its subfolder!", MSG_ERROR);
-                continue;
-            }
-            Item *oldParent = clip->getParent();
+            Folder *oldParent = dynamic_cast<Folder *>(clip->getParent());
             if (oldParent == nullptr)
                 continue;
 
             string origName = clip->getName();
             string newName = (oldParent == currentFolder) ? origName : getUniqueName(currentFolder, origName);
 
-            oldParent->removeChild(origName.c_str());
-            clip->setName(newName.c_str());
+            try
+            {
+                oldParent->removeChild(origName.c_str());
+            }
+            catch (const FSException &e)
+            {
+                setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
+                continue;
+            }
 
-            if (!currentFolder->addChild(clip))
+            try
+            {
+                clip->setName(newName.c_str());
+                currentFolder->addChild(clip);
+            }
+            catch (const FSException &e)
             {
                 clip->setName(origName.c_str());
                 oldParent->addChild(clip);
+                setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
                 continue;
             }
             lastPastedName = newName;
@@ -1064,19 +1124,31 @@ bool Explorer::moveToTrash(const string &name)
         setMessage("Cannot delete '.Trash' folder!", MSG_ERROR);
         return false;
     }
-    Item *target = currentFolder->findChild(name.c_str());
-    if (!target)
+    Item *removed = nullptr;
+    try
     {
-        setMessage(string("Item '") + name + "' not found.", MSG_ERROR);
+        removed = currentFolder->removeChild(name.c_str());
+    }
+    catch (const FSException &e)
+    {
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
         return false;
     }
-
-    sanitizeClipboardAndSelection(target);
-
-    Item *removed = currentFolder->removeChild(name.c_str());
-    string trashName = getUniqueName(trashFolder, removed->getName());
-    removed->setName(trashName.c_str());
-    trashFolder->addChild(removed);
+    sanitizeClipboardAndSelection(removed);
+    string origName = removed->getName();
+    string trashName = getUniqueName(trashFolder, origName);
+    try
+    {
+        removed->setName(trashName.c_str());
+        trashFolder->addChild(removed);
+    }
+    catch (const FSException &e)
+    {
+        removed->setName(origName.c_str());
+        currentFolder->addChild(removed);
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
+        return false;
+    }
     clampScroll();
 
     setMessage(string("Moved '") + name + "' to Trash.", MSG_SUCCESS);
@@ -1099,16 +1171,30 @@ void Explorer::listTrash() const
 
 bool Explorer::restoreFromTrash(const string &name)
 {
-    Item *target = trashFolder->findChild(name.c_str());
-    if (!target)
+    Item *removed = nullptr;
+    try
     {
-        setMessage(string("Item '") + name + "' not found in Trash.", MSG_ERROR);
+        removed = trashFolder->removeChild(name.c_str());
+    }
+    catch (const FSException &e)
+    {
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
         return false;
     }
-    Item *removed = trashFolder->removeChild(name.c_str());
-    string restoredName = getUniqueName(currentFolder, removed->getName());
-    removed->setName(restoredName.c_str());
-    currentFolder->addChild(removed);
+    string origName = removed->getName();
+    string restoredName = getUniqueName(currentFolder, origName);
+    try
+    {
+        removed->setName(restoredName.c_str());
+        currentFolder->addChild(removed);
+    }
+    catch (const FSException &e)
+    {
+        removed->setName(origName.c_str());
+        trashFolder->addChild(removed);
+        setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
+        return false;
+    }
     ensureVisible(getVisibleCount());
 
     setMessage(string("Restored '") + restoredName + "' to " + getCurrentPath() + ".", MSG_SUCCESS);
@@ -1131,7 +1217,15 @@ void Explorer::emptyTrash()
         sanitizeClipboardAndSelection(child);
         string childName = child->getName();
         int beforeNodes = Item::getTotalItems();
-        trashFolder->deleteChild(childName.c_str());
+        try
+        {
+            trashFolder->deleteChild(childName.c_str());
+        }
+        catch (const FSException &e)
+        {
+            setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
+            break;
+        }
         int afterNodes = Item::getTotalItems();
         int freed = beforeNodes - afterNodes;
         totalFreed += freed;
@@ -1150,16 +1244,15 @@ void Explorer::editFileContent(const string &fileName)
     Item *target = currentFolder->findChild(fileName.c_str());
     if (!target)
     {
-        setMessage("File not found.", MSG_ERROR);
-        return;
+        throw ItemNotFoundException("File not found.");
     }
-    if (target->getIsFolder())
+    File *file = dynamic_cast<File *>(target);
+    if (file == nullptr)
     {
-        setMessage(string("'") + fileName + "' is a folder, not a file!", MSG_ERROR);
-        return;
+        throw FileSystemException(string("'") + fileName + "' is a folder, not a file!");
     }
-    cin >> *target;
-    setMessage(string("Updated file '") + target->getName() + "' (v" + intToString(target->version) + ").", MSG_SUCCESS);
+    cin >> *file;
+    setMessage(string("Updated file '") + file->getName() + "' (v" + intToString(file->getVersion()) + ").", MSG_SUCCESS);
 }
 
 void Explorer::readFileContent(const string &fileName) const
@@ -1170,14 +1263,15 @@ void Explorer::readFileContent(const string &fileName) const
         cout << "  [Error] File '" << fileName << "' not found.\n";
         return;
     }
-    if (target->getIsFolder())
+    File *file = dynamic_cast<File *>(target);
+    if (file == nullptr)
     {
         cout << "  [Error] '" << fileName << "' is a folder, not a file!\n";
         return;
     }
-    cout << "  --- " << target->getName() << " (" << target->getTotalSize()
-         << " B, v" << target->version << ") ---\n";
-    cout << "  " << target->content << "\n";
+    cout << "  --- " << file->getName() << " (" << file->getTotalSize()
+         << " B, v" << file->getVersion() << ") ---\n";
+    cout << "  " << file->content << "\n";
 }
 
 void Explorer::showItemInfo(const string &name) const
@@ -1195,18 +1289,36 @@ void Explorer::showItemInfo(const string &name) const
     }
     string curPath = getCurrentPath();
     string fullPath = (curPath == "/") ? (string("/") + target->getName()) : (curPath + "/" + target->getName());
+    Folder *folder = asFolder(target);
+    File *file = dynamic_cast<File *>(target);
 
     cout << "\n--- Item Details ---\n";
     cout << "  Name:               " << target->getName() << "\n";
-    cout << "  Type:               " << (target->getIsFolder() ? "Folder" : "File") << "\n";
+    cout << "  Type:               " << target->getType() << "\n";
     cout << "  Full Path:          " << fullPath << "\n";
     cout << "  Total Size:         " << target->getTotalSize() << " B\n";
-    cout << "  Number of Children: " << target->children.getSize() << "\n";
+    cout << "  Number of Children: " << (folder != nullptr ? folder->getChildCount() : 0) << "\n";
     cout << "  Created Date:       " << target->createdDate << "\n";
-    cout << "  Version:            v" << target->version << "\n";
-    if (!target->getIsFolder())
+    if (file != nullptr)
     {
-        cout << "  Content:            " << target->content << "\n";
+        cout << "  Version:            v" << file->getVersion() << "\n";
+        cout << "  Content:            " << file->content << "\n";
+    }
+}
+
+void Explorer::showHistory() const
+{
+    cout << "\n--- Action History (Last 10) ---\n";
+    int count = historyText.getSize();
+    if (count == 0)
+    {
+        cout << "  (No actions recorded yet)\n";
+        return;
+    }
+    int start = (count > 10) ? (count - 10) : 0;
+    for (int i = start; i < count; i++)
+    {
+        cout << "  " << historyTime[i] << "  " << historyText[i] << "\n";
     }
 }
 
@@ -1236,6 +1348,7 @@ void Explorer::showHelp() const
     cout << "  tree                       : Display complete directory tree\n";
     cout << "  sort <name|size|date|type> : Sort current folder contents\n";
     cout << "  info <name>                : Show full metadata for an item\n";
+    cout << "  history                    : Show last 10 successful actions\n";
     cout << "  clear                      : Clear the terminal screen\n";
     cout << "  demo                       : Run automated professor demo\n";
     cout << "  menu                       : Switch to classic numbered menu\n";
@@ -1494,7 +1607,7 @@ void Explorer::runAutomatedDemo()
         printLastMessage();
     }
 
-    Item *report = currentFolder->findChild("midsem_report.tex");
+    File *report = dynamic_cast<File *>(currentFolder->findChild("midsem_report.tex"));
     if (report)
     {
         report->setContent("Complete OOPS Report with Screenshots and Annexures.");
@@ -1538,7 +1651,7 @@ void Explorer::runAutomatedDemo()
 
     sortCurrentFolder(compareByType);
     total++;
-    if ((*currentFolder)[0]->getIsFolder())
+    if (asFolder((*currentFolder)[0]) != nullptr)
     {
         passed++;
         cout << "  [PASS] Type sort placed Folder before Files\n";
@@ -1719,6 +1832,89 @@ void Explorer::runAutomatedDemo()
         cout << "  [PASS] Search cleanly handled no matches\n";
     }
 
+    cout << "\n--- [TEST 10] Exception Handling (via const FSException &) ---\n";
+    total++;
+    try
+    {
+        DateTime badDate(13, 40, 2026);
+        cout << "  [FAIL] Bad DateTime did not throw\n";
+    }
+    catch (const FSException &e)
+    {
+        passed++;
+        cout << "  [PASS] Caught " << e.getType() << ": " << e.what() << "\n";
+    }
+
+    total++;
+    try
+    {
+        DynamicArray<int> smallArr(3);
+        smallArr.pushBack(10);
+        cout << smallArr[10] << "\n";
+        cout << "  [FAIL] Out-of-range index did not throw\n";
+    }
+    catch (const FSException &e)
+    {
+        passed++;
+        cout << "  [PASS] Caught " << e.getType() << ": " << e.what() << "\n";
+    }
+
+    openFolder("/Backup/College/OOP");
+    total++;
+    Folder *dupFolder = new Folder("LabWork");
+    try
+    {
+        currentFolder->addChild(dupFolder);
+        delete dupFolder;
+        cout << "  [FAIL] Duplicate folder did not throw\n";
+    }
+    catch (const FSException &e)
+    {
+        delete dupFolder;
+        passed++;
+        cout << "  [PASS] Caught " << e.getType() << ": " << e.what() << "\n";
+    }
+
+    total++;
+    try
+    {
+        currentFolder->addChild(currentFolder);
+        cout << "  [FAIL] Adding folder into itself did not throw\n";
+    }
+    catch (const FSException &e)
+    {
+        passed++;
+        cout << "  [PASS] Caught " << e.getType() << ": " << e.what() << "\n";
+    }
+
+    total++;
+    try
+    {
+        editFileContent("LabWork");
+        cout << "  [FAIL] Editing folder as file did not throw\n";
+    }
+    catch (const FSException &e)
+    {
+        passed++;
+        cout << "  [PASS] Caught " << e.getType() << ": " << e.what() << "\n";
+    }
+
+    cout << "\n--- [TEST 11] Runtime Polymorphism (Item* -> File & Folder) ---\n";
+    Item *polyFile = new File("poly_note.txt", "Virtual functions work!");
+    Item *polyFolder = new Folder("PolyFolder");
+    cout << "  Item 1: " << polyFile->getType() << " | Size: " << polyFile->getTotalSize() << " B | " << *polyFile << "\n";
+    cout << "  Item 2: " << polyFolder->getType() << " | Size: " << polyFolder->getTotalSize() << " B | " << *polyFolder << "\n";
+    total++;
+    if (strcmp(polyFile->getType(), "File") == 0 && strcmp(polyFolder->getType(), "Folder") == 0 && polyFile->getTotalSize() == 23)
+    {
+        passed++;
+        cout << "  [PASS] Base Item* dispatched virtual getType(), getTotalSize(), and operator<<\n";
+    }
+    else
+        cout << "  [FAIL] Polymorphic dispatch failed\n";
+    delete polyFile;
+    delete polyFolder;
+
     openFolder("/");
     showFullTree();
 
@@ -1786,22 +1982,24 @@ void Explorer::renderDashboard() const
                 continue;
 
             bool isSel = isItemSelected(child);
+            bool isFolder = (asFolder(child) != nullptr);
+            File *file = dynamic_cast<File *>(child);
             string rowColor = "";
             if (isSel)
             {
                 rowColor = color(CLR_SELECT);
             }
-            else if (child->getIsFolder())
+            else if (isFolder)
             {
                 rowColor = color(CLR_FOLDER);
             }
 
             string numStr = (isSel ? "*" : " ") + intToString(itemNum);
-            string tag = child->getIsFolder() ? "[D] " : "[F] ";
+            string tag = isFolder ? "[D] " : "[F] ";
             string nameStr = tag + child->getName();
-            string typeStr = child->getIsFolder() ? "Folder" : "File";
+            string typeStr = child->getType();
             string sizeStr = intToString(child->getTotalSize()) + " B";
-            string verStr = string("v") + intToString(child->version);
+            string verStr = (file != nullptr) ? (string("v") + intToString(file->getVersion())) : "-";
 
             string barChar = "█";
             if (maxOffset > 0)
@@ -1845,9 +2043,15 @@ void Explorer::renderDashboard() const
     if (selectedCount == 1)
     {
         Item *sel = selectedItems[0];
+        File *selFile = dynamic_cast<File *>(sel);
         cout << "    Selected: " << sel->getName()
-             << "  (" << (sel->getIsFolder() ? "Folder" : "File")
-             << ", " << sel->getTotalSize() << " B, v" << sel->version << ")\n";
+             << "  (" << sel->getType()
+             << ", " << sel->getTotalSize() << " B";
+        if (selFile != nullptr)
+        {
+            cout << ", v" << selFile->getVersion();
+        }
+        cout << ")\n";
         cout << "    Preview : " << getPreviewText(sel) << "\n\n";
     }
     else if (selectedCount > 1)
@@ -1859,7 +2063,7 @@ void Explorer::renderDashboard() const
             if (i > 0)
                 names += ", ";
             names += selectedItems[i]->getName();
-            if (selectedItems[i]->getIsFolder())
+            if (asFolder(selectedItems[i]) != nullptr)
                 names += "/";
             totalBytes += selectedItems[i]->getTotalSize();
         }
@@ -1895,7 +2099,7 @@ void Explorer::renderDashboard() const
     }
 
     cout << "    ACTIONS\n";
-    cout << "    [1-9..] Open/Select   [M] Multi-Select   [U/J] Scroll   [B] Back\n";
+    cout << "    [1-9..] Open/Select  [M] Multi-Select  [U/J] Scroll  [B] Back  [Y] History\n";
     cout << "    [N] New folder  [F] New file  [E] Edit   [R] Rename     [D] Delete/Trash\n";
     cout << "    [C] Copy        [X] Move      [V] Paste  [W] Trash Bin  [S] Sort\n";
     cout << "    [/text] Search  [T] Tree      [I] Info   [K] Colors     [H] Help  [Q] Quit\n\n";
@@ -2011,7 +2215,7 @@ void Explorer::handleSelectCommand(const string &args)
         if (selectedCount == 1)
         {
             Item *sel = selectedItems[0];
-            setMessage(string("Selected ") + (sel->getIsFolder() ? "folder '" : "file '") + sel->getName() + "'.", MSG_SUCCESS);
+            setMessage(string("Selected ") + (asFolder(sel) != nullptr ? "folder '" : "file '") + sel->getName() + "'.", MSG_SUCCESS);
         }
         else
         {
@@ -2045,7 +2249,7 @@ void Explorer::handleDashboardCopyOrMove(bool isMove)
         Item *child = (*currentFolder)[i];
         if (strcmp(child->getName(), ".Trash") == 0)
             continue;
-        if (child->getIsFolder() && !isItemSelected(child))
+        if (asFolder(child) != nullptr && !isItemSelected(child))
         {
             cout << "    │  " << folderOption << ". ";
             printPadded(child->getName(), 64);
@@ -2090,7 +2294,7 @@ void Explorer::handleDashboardCopyOrMove(bool isMove)
             Item *child = (*currentFolder)[i];
             if (strcmp(child->getName(), ".Trash") == 0)
                 continue;
-            if (child->getIsFolder() && !isItemSelected(child))
+            if (asFolder(child) != nullptr && !isItemSelected(child))
             {
                 if (curr == choice)
                 {
@@ -2250,13 +2454,15 @@ void Explorer::handleDashboardTrash()
             for (int i = 0; i < tCount; i++)
             {
                 Item *child = (*trashFolder)[i];
-                string rowColor = child->getIsFolder() ? color(CLR_FOLDER) : "";
+                bool isFolder = (asFolder(child) != nullptr);
+                File *file = dynamic_cast<File *>(child);
+                string rowColor = isFolder ? color(CLR_FOLDER) : "";
                 string numStr = intToString(i + 1);
-                string tag = child->getIsFolder() ? "[D] " : "[F] ";
+                string tag = isFolder ? "[D] " : "[F] ";
                 string nameStr = tag + child->getName();
-                string typeStr = child->getIsFolder() ? "Folder" : "File";
+                string typeStr = child->getType();
                 string sizeStr = intToString(child->getTotalSize()) + " B";
-                string verStr = string("v") + intToString(child->version);
+                string verStr = (file != nullptr) ? (string("v") + intToString(file->getVersion())) : "-";
 
                 cout << "  │" << rowColor << " ";
                 printPadded(numStr, 3);
@@ -2430,6 +2636,7 @@ void Explorer::showDashboardHelp() const
     cout << "  /text           : Search for 'text' across all folders and files\n";
     cout << "  T               : View complete directory tree\n";
     cout << "  I               : View full metadata for the selected item\n";
+    cout << "  Y               : View last 10 successful actions (history)\n";
     cout << "  K               : Toggle ANSI terminal colors on/off\n";
     cout << "  terminal        : Switch to classic command-line shell\n";
     cout << "  menu            : Switch to classic numbered menu\n";
@@ -2457,260 +2664,277 @@ void Explorer::startDashboard()
             continue;
         }
 
-        if (line == "terminal")
+        try
         {
-            startShell();
-            setMessage("Returned from terminal shell to dashboard.", MSG_INFO);
-            continue;
-        }
-        if (line == "demo")
-        {
-            cout << "\033[2J\033[H";
-            runAutomatedDemo();
-            waitForEnter();
-            continue;
-        }
-        if (line == "menu")
-        {
-            startMenu();
-            setMessage("Returned from numbered menu to dashboard.", MSG_INFO);
-            continue;
-        }
-
-        string lowerLine = "";
-        for (int i = 0; i < (int)line.length(); i++)
-        {
-            lowerLine += (char)tolower((unsigned char)line[i]);
-        }
-
-        if (lowerLine == "trash")
-        {
-            handleDashboardTrash();
-            continue;
-        }
-
-        if (lowerLine == "select" || (lowerLine.length() > 7 && lowerLine.substr(0, 7) == "select "))
-        {
-            string rest = (line.length() > 6) ? line.substr(6) : "";
-            handleSelectCommand(rest);
-            continue;
-        }
-
-        if (line.length() > 1 && line[0] == '*' && isAllDigits(line.substr(1)))
-        {
-            handleSelectCommand(line.substr(1));
-            continue;
-        }
-
-        if (isAllDigits(line))
-        {
-            int num = 0;
-            for (int i = 0; i < (int)line.length(); i++)
+            if (line == "terminal")
             {
-                num = num * 10 + (line[i] - '0');
+                startShell();
+                setMessage("Returned from terminal shell to dashboard.", MSG_INFO);
+                continue;
             }
-            Item *target = getVisibleItem(num);
-            if (target == nullptr)
-            {
-                setMessage("Item number out of range!", MSG_ERROR);
-            }
-            else if (target->getIsFolder())
-            {
-                currentFolder = target;
-                clearSelection();
-                scrollOffset = 0;
-                setMessage(string("Opened folder '") + target->getName() + "'.", MSG_INFO);
-            }
-            else
-            {
-                clearSelection();
-                addSelection(target);
-                ensureVisible(num);
-                setMessage(string("Selected file '") + target->getName() + "'.", MSG_INFO);
-            }
-            continue;
-        }
-
-        if (line[0] == '/')
-        {
-            string query = line.substr(1);
-            if (query.length() == 0)
-            {
-                cout << "\n    ┌── SEARCH ───────────────────────────────────────────────────────────┐\n";
-                cout << "    Search text > ";
-                if (!getline(cin >> ws, query))
-                    break;
-            }
-            cout << "\033[2J\033[H";
-            searchItem(query);
-            waitForEnter();
-            continue;
-        }
-
-        char cmd = tolower((unsigned char)line[0]);
-        if (cmd == 'q')
-        {
-            cout << "\n  [Info] Exiting Virtual File Explorer. Freeing all memory...\n";
-            break;
-        }
-        else if (cmd == 'm')
-        {
-            string rest = (line.length() > 1) ? line.substr(1) : "";
-            handleSelectCommand(rest);
-        }
-        else if (cmd == 'u' || cmd == '-')
-        {
-            if (scrollOffset > 0)
-            {
-                scrollOffset--;
-                setMessage("Scrolled up.", MSG_INFO);
-            }
-            else
-            {
-                setMessage("Already at top of folder list.", MSG_INFO);
-            }
-        }
-        else if (cmd == 'j' || cmd == '+')
-        {
-            int maxOff = getVisibleCount() - VIEW_ROWS;
-            if (maxOff < 0)
-                maxOff = 0;
-            if (scrollOffset < maxOff)
-            {
-                scrollOffset++;
-                setMessage("Scrolled down.", MSG_INFO);
-            }
-            else
-            {
-                setMessage("Already at bottom of folder list.", MSG_INFO);
-            }
-        }
-        else if (cmd == 'b')
-        {
-            goBack();
-        }
-        else if (cmd == 'n')
-        {
-            cout << "\n    ┌── NEW FOLDER ───────────────────────────────────────────────────────┐\n";
-            cout << "    New folder name > ";
-            string folderName;
-            if (!getline(cin >> ws, folderName))
-                break;
-            createFolder(folderName);
-        }
-        else if (cmd == 'f')
-        {
-            cout << "\n    ┌── NEW FILE ─────────────────────────────────────────────────────────┐\n";
-            cout << "    New file name > ";
-            string fileName, content;
-            if (!getline(cin >> ws, fileName))
-                break;
-            cout << "    Initial text content (press Enter for empty) > ";
-            if (!getline(cin, content))
-                break;
-            createFile(fileName, content);
-        }
-        else if (cmd == 'e')
-        {
-            Item *sel = getPrimarySelected();
-            if (sel == nullptr)
-            {
-                setMessage("Select a file first by typing its number or 'select <num>'", MSG_INFO);
-            }
-            else if (selectedCount > 1)
-            {
-                setMessage("Select only 1 file to edit at a time!", MSG_ERROR);
-            }
-            else if (sel->getIsFolder())
-            {
-                setMessage(string("'") + sel->getName() + "' is a folder, not a file!", MSG_ERROR);
-            }
-            else
-            {
-                cout << "\n    ┌── EDIT FILE: " << sel->getName() << "\n    ";
-                editFileContent(sel->getName());
-            }
-        }
-        else if (cmd == 'r')
-        {
-            Item *sel = getPrimarySelected();
-            if (sel == nullptr)
-            {
-                setMessage("Select an item first using 'select <num>' or [M]", MSG_INFO);
-            }
-            else if (selectedCount > 1)
-            {
-                setMessage("Select only 1 item to rename at a time!", MSG_ERROR);
-            }
-            else
-            {
-                cout << "\n    ┌── RENAME ITEM ──────────────────────────────────────────────────────┐\n";
-                cout << "    New name for '" << sel->getName() << "' > ";
-                string newName;
-                if (!getline(cin >> ws, newName))
-                    break;
-                renameItem(sel->getName(), newName);
-            }
-        }
-        else if (cmd == 'd')
-        {
-            handleDashboardDelete();
-        }
-        else if (cmd == 'w')
-        {
-            handleDashboardTrash();
-        }
-        else if (cmd == 'c')
-        {
-            handleDashboardCopyOrMove(false);
-        }
-        else if (cmd == 'x')
-        {
-            handleDashboardCopyOrMove(true);
-        }
-        else if (cmd == 'v')
-        {
-            pasteClipboard();
-        }
-        else if (cmd == 's')
-        {
-            handleDashboardSort();
-        }
-        else if (cmd == 't')
-        {
-            cout << "\033[2J\033[H";
-            showFullTree();
-            waitForEnter();
-        }
-        else if (cmd == 'i')
-        {
-            Item *sel = getPrimarySelected();
-            if (sel == nullptr)
-            {
-                setMessage("Select an item first using 'select <num>' or [M]", MSG_INFO);
-            }
-            else
+            if (line == "demo")
             {
                 cout << "\033[2J\033[H";
-                for (int k = 0; k < selectedCount; k++)
+                runAutomatedDemo();
+                waitForEnter();
+                continue;
+            }
+            if (line == "menu")
+            {
+                startMenu();
+                setMessage("Returned from numbered menu to dashboard.", MSG_INFO);
+                continue;
+            }
+
+            string lowerLine = "";
+            for (int i = 0; i < (int)line.length(); i++)
+            {
+                lowerLine += (char)tolower((unsigned char)line[i]);
+            }
+
+            if (lowerLine == "trash")
+            {
+                handleDashboardTrash();
+                continue;
+            }
+
+            if (lowerLine == "select" || (lowerLine.length() > 7 && lowerLine.substr(0, 7) == "select "))
+            {
+                string rest = (line.length() > 6) ? line.substr(6) : "";
+                handleSelectCommand(rest);
+                continue;
+            }
+
+            if (line.length() > 1 && line[0] == '*' && isAllDigits(line.substr(1)))
+            {
+                handleSelectCommand(line.substr(1));
+                continue;
+            }
+
+            if (isAllDigits(line))
+            {
+                int num = 0;
+                for (int i = 0; i < (int)line.length(); i++)
                 {
-                    showItemInfo(selectedItems[k]->getName());
+                    num = num * 10 + (line[i] - '0');
                 }
+                Item *target = getVisibleItem(num);
+                if (target == nullptr)
+                {
+                    setMessage("Item number out of range!", MSG_ERROR);
+                }
+                else if (asFolder(target) != nullptr)
+                {
+                    currentFolder = asFolder(target);
+                    clearSelection();
+                    scrollOffset = 0;
+                    setMessage(string("Opened folder '") + target->getName() + "'.", MSG_INFO);
+                }
+                else
+                {
+                    clearSelection();
+                    addSelection(target);
+                    ensureVisible(num);
+                    setMessage(string("Selected file '") + target->getName() + "'.", MSG_INFO);
+                }
+                continue;
+            }
+
+            if (line[0] == '/')
+            {
+                string query = line.substr(1);
+                if (query.length() == 0)
+                {
+                    cout << "\n    ┌── SEARCH ───────────────────────────────────────────────────────────┐\n";
+                    cout << "    Search text > ";
+                    if (!getline(cin >> ws, query))
+                        break;
+                }
+                cout << "\033[2J\033[H";
+                searchItem(query);
+                waitForEnter();
+                continue;
+            }
+
+            char cmd = tolower((unsigned char)line[0]);
+            if (cmd == 'q')
+            {
+                cout << "\n  [Info] Exiting Virtual File Explorer. Freeing all memory...\n";
+                break;
+            }
+            else if (cmd == 'm')
+            {
+                string rest = (line.length() > 1) ? line.substr(1) : "";
+                handleSelectCommand(rest);
+            }
+            else if (cmd == 'u' || cmd == '-')
+            {
+                if (scrollOffset > 0)
+                {
+                    scrollOffset--;
+                    setMessage("Scrolled up.", MSG_INFO);
+                }
+                else
+                {
+                    setMessage("Already at top of folder list.", MSG_INFO);
+                }
+            }
+            else if (cmd == 'j' || cmd == '+')
+            {
+                int maxOff = getVisibleCount() - VIEW_ROWS;
+                if (maxOff < 0)
+                    maxOff = 0;
+                if (scrollOffset < maxOff)
+                {
+                    scrollOffset++;
+                    setMessage("Scrolled down.", MSG_INFO);
+                }
+                else
+                {
+                    setMessage("Already at bottom of folder list.", MSG_INFO);
+                }
+            }
+            else if (cmd == 'b')
+            {
+                goBack();
+            }
+            else if (cmd == 'n')
+            {
+                cout << "\n    ┌── NEW FOLDER ───────────────────────────────────────────────────────┐\n";
+                cout << "    New folder name > ";
+                string folderName;
+                if (!getline(cin >> ws, folderName))
+                    break;
+                createFolder(folderName);
+            }
+            else if (cmd == 'f')
+            {
+                cout << "\n    ┌── NEW FILE ─────────────────────────────────────────────────────────┐\n";
+                cout << "    New file name > ";
+                string fileName, content;
+                if (!getline(cin >> ws, fileName))
+                    break;
+                cout << "    Initial text content (press Enter for empty) > ";
+                if (!getline(cin, content))
+                    break;
+                createFile(fileName, content);
+            }
+            else if (cmd == 'e')
+            {
+                Item *sel = getPrimarySelected();
+                if (sel == nullptr)
+                {
+                    setMessage("Select a file first by typing its number or 'select <num>'", MSG_INFO);
+                }
+                else if (selectedCount > 1)
+                {
+                    setMessage("Select only 1 file to edit at a time!", MSG_ERROR);
+                }
+                else if (asFolder(sel) != nullptr)
+                {
+                    setMessage(string("'") + sel->getName() + "' is a folder, not a file!", MSG_ERROR);
+                }
+                else
+                {
+                    cout << "\n    ┌── EDIT FILE: " << sel->getName() << "\n    ";
+                    editFileContent(sel->getName());
+                }
+            }
+            else if (cmd == 'r')
+            {
+                Item *sel = getPrimarySelected();
+                if (sel == nullptr)
+                {
+                    setMessage("Select an item first using 'select <num>' or [M]", MSG_INFO);
+                }
+                else if (selectedCount > 1)
+                {
+                    setMessage("Select only 1 item to rename at a time!", MSG_ERROR);
+                }
+                else
+                {
+                    cout << "\n    ┌── RENAME ITEM ──────────────────────────────────────────────────────┐\n";
+                    cout << "    New name for '" << sel->getName() << "' > ";
+                    string newName;
+                    if (!getline(cin >> ws, newName))
+                        break;
+                    renameItem(sel->getName(), newName);
+                }
+            }
+            else if (cmd == 'd')
+            {
+                handleDashboardDelete();
+            }
+            else if (cmd == 'w')
+            {
+                handleDashboardTrash();
+            }
+            else if (cmd == 'c')
+            {
+                handleDashboardCopyOrMove(false);
+            }
+            else if (cmd == 'x')
+            {
+                handleDashboardCopyOrMove(true);
+            }
+            else if (cmd == 'v')
+            {
+                pasteClipboard();
+            }
+            else if (cmd == 's')
+            {
+                handleDashboardSort();
+            }
+            else if (cmd == 't')
+            {
+                cout << "\033[2J\033[H";
+                showFullTree();
                 waitForEnter();
             }
+            else if (cmd == 'i')
+            {
+                Item *sel = getPrimarySelected();
+                if (sel == nullptr)
+                {
+                    setMessage("Select an item first using 'select <num>' or [M]", MSG_INFO);
+                }
+                else
+                {
+                    cout << "\033[2J\033[H";
+                    for (int k = 0; k < selectedCount; k++)
+                    {
+                        showItemInfo(selectedItems[k]->getName());
+                    }
+                    waitForEnter();
+                }
+            }
+            else if (cmd == 'y')
+            {
+                cout << "\033[2J\033[H";
+                showHistory();
+                waitForEnter();
+            }
+            else if (cmd == 'k')
+            {
+                useColors = !useColors;
+                setMessage(useColors ? "Colors turned ON." : "Colors turned OFF.", MSG_INFO);
+            }
+            else if (cmd == 'h')
+            {
+                showDashboardHelp();
+            }
+            else
+            {
+                setMessage(string("Unknown command '") + line + "'. Press H for help.", MSG_ERROR);
+            }
         }
-        else if (cmd == 'k')
+        catch (const DuplicateNameException &e)
         {
-            useColors = !useColors;
-            setMessage(useColors ? "Colors turned ON." : "Colors turned OFF.", MSG_INFO);
+            setMessage(string("Please choose a different name: ") + e.what(), MSG_ERROR);
         }
-        else if (cmd == 'h')
+        catch (const FSException &e)
         {
-            showDashboardHelp();
-        }
-        else
-        {
-            setMessage(string("Unknown command '") + line + "'. Press H for help.", MSG_ERROR);
+            setMessage(string(e.getType()) + ": " + e.what(), MSG_ERROR);
         }
 
         if (cin.eof())
@@ -2752,182 +2976,193 @@ void Explorer::startMenu()
             break;
 
         string name1, name2;
-        switch (choice)
+        try
         {
-        case 1:
-            cout << "Enter new folder name: ";
-            cin >> name1;
-            createFolder(name1);
-            printLastMessage();
-            break;
-        case 2:
-            cout << "Enter new file name: ";
-            cin >> name1;
-            cout << "Enter initial text content (press Enter for empty file): ";
-            cin.ignore(1000, '\n');
-            getline(cin, name2);
-            createFile(name1, name2);
-            printLastMessage();
-            break;
-        case 3:
-            cout << "Enter folder path to open: ";
-            cin >> name1;
-            if (!openFolder(name1))
-                printLastMessage();
-            break;
-        case 4:
-            if (!goBack())
-                printLastMessage();
-            break;
-        case 5:
-            listCurrentFolder();
-            break;
-        case 6:
-            showFullTree();
-            cout << "Enter item name to search (or 'skip'): ";
-            cin >> name1;
-            if (name1 != "skip")
-                searchItem(name1);
-            break;
-        case 7:
-            cout << "Enter item name to copy: ";
-            cin >> name1;
-            cout << "Enter destination folder path (or '..' for parent): ";
-            cin >> name2;
-            copyItem(name1, name2);
-            printLastMessage();
-            break;
-        case 8:
-            cout << "Enter item name to move: ";
-            cin >> name1;
-            cout << "Enter destination folder path (or '..' for parent): ";
-            cin >> name2;
-            moveItem(name1, name2);
-            printLastMessage();
-            break;
-        case 9:
-        {
-            int delMode = 0;
-            cout << "1. Move to Trash (.Trash) | 2. Permanently Delete: ";
-            if (!(cin >> delMode))
+            switch (choice)
             {
-                cin.clear();
-                cin.ignore(1000, '\n');
-                cout << "  [Error] Invalid option!\n";
-                break;
-            }
-            cout << "Enter item name: ";
-            cin >> name1;
-            if (delMode == 1)
-            {
-                moveToTrash(name1);
-                printLastMessage();
-            }
-            else if (delMode == 2)
-            {
-                deleteItem(name1);
-                printLastMessage();
-            }
-            else
-            {
-                cout << "  [Error] Invalid option!\n";
-            }
-            break;
-        }
-        case 10:
-        {
-            int sChoice = 0;
-            char rev = 'n';
-            cout << "Sort by: 1. Name (A-Z) | 2. Size (High-Low) | 3. Date (Old-New) | 4. Type (Folders first): ";
-            if (!(cin >> sChoice))
-            {
-                cin.clear();
-                cin.ignore(1000, '\n');
-                cout << "  [Error] Invalid sort choice!\n";
-                break;
-            }
-            bool (*cmp)(const Item *, const Item *) = nullptr;
-            if (sChoice == 1)
-                cmp = compareByName;
-            else if (sChoice == 2)
-                cmp = compareBySize;
-            else if (sChoice == 3)
-                cmp = compareByDate;
-            else if (sChoice == 4)
-                cmp = compareByType;
-            if (cmp == nullptr)
-            {
-                cout << "  [Error] Invalid sort choice!\n";
-                break;
-            }
-            cout << "Reverse the order? (y/n): ";
-            cin >> rev;
-            sortCurrentFolder(cmp, rev == 'y' || rev == 'Y');
-            printLastMessage();
-            listCurrentFolder();
-            break;
-        }
-        case 11:
-            runAutomatedDemo();
-            break;
-        case 12:
-        {
-            int sub = 0;
-            cout << "1. Edit File Content (>> operator) | 2. Rename Item: ";
-            if (!(cin >> sub))
-            {
-                cin.clear();
-                cin.ignore(1000, '\n');
-                cout << "  [Error] Invalid option!\n";
-                break;
-            }
-            if (sub == 1)
-            {
-                cout << "Enter file name: ";
+            case 1:
+                cout << "Enter new folder name: ";
                 cin >> name1;
-                editFileContent(name1);
+                createFolder(name1);
                 printLastMessage();
-            }
-            else if (sub == 2)
-            {
-                cout << "Enter current name and new name: ";
-                cin >> name1 >> name2;
-                renameItem(name1, name2);
-                printLastMessage();
-            }
-            else
-            {
-                cout << "  [Error] Invalid option!\n";
-            }
-            break;
-        }
-        case 13:
-        {
-            int tSub = 0;
-            listTrash();
-            cout << "\nTrash Options: 1. Restore Item | 2. Empty Trash | 0. Back: ";
-            if (!(cin >> tSub))
-            {
-                cin.clear();
+                break;
+            case 2:
+                cout << "Enter new file name: ";
+                cin >> name1;
+                cout << "Enter initial text content (press Enter for empty file): ";
                 cin.ignore(1000, '\n');
-                cout << "  [Error] Invalid option!\n";
+                getline(cin, name2);
+                createFile(name1, name2);
+                printLastMessage();
+                break;
+            case 3:
+                cout << "Enter folder path to open: ";
+                cin >> name1;
+                if (!openFolder(name1))
+                    printLastMessage();
+                break;
+            case 4:
+                if (!goBack())
+                    printLastMessage();
+                break;
+            case 5:
+                listCurrentFolder();
+                break;
+            case 6:
+                showFullTree();
+                cout << "Enter item name to search (or 'skip'): ";
+                cin >> name1;
+                if (name1 != "skip")
+                    searchItem(name1);
+                break;
+            case 7:
+                cout << "Enter item name to copy: ";
+                cin >> name1;
+                cout << "Enter destination folder path (or '..' for parent): ";
+                cin >> name2;
+                copyItem(name1, name2);
+                printLastMessage();
+                break;
+            case 8:
+                cout << "Enter item name to move: ";
+                cin >> name1;
+                cout << "Enter destination folder path (or '..' for parent): ";
+                cin >> name2;
+                moveItem(name1, name2);
+                printLastMessage();
+                break;
+            case 9:
+            {
+                int delMode = 0;
+                cout << "1. Move to Trash (.Trash) | 2. Permanently Delete: ";
+                if (!(cin >> delMode))
+                {
+                    cin.clear();
+                    cin.ignore(1000, '\n');
+                    cout << "  [Error] Invalid option!\n";
+                    break;
+                }
+                cout << "Enter item name: ";
+                cin >> name1;
+                if (delMode == 1)
+                {
+                    moveToTrash(name1);
+                    printLastMessage();
+                }
+                else if (delMode == 2)
+                {
+                    deleteItem(name1);
+                    printLastMessage();
+                }
+                else
+                {
+                    cout << "  [Error] Invalid option!\n";
+                }
                 break;
             }
-            if (tSub == 1)
+            case 10:
             {
-                cout << "Enter item name to restore to " << getCurrentPath() << ": ";
-                cin >> name1;
-                restoreFromTrash(name1);
+                int sChoice = 0;
+                char rev = 'n';
+                cout << "Sort by: 1. Name (A-Z) | 2. Size (High-Low) | 3. Date (Old-New) | 4. Type (Folders first): ";
+                if (!(cin >> sChoice))
+                {
+                    cin.clear();
+                    cin.ignore(1000, '\n');
+                    cout << "  [Error] Invalid sort choice!\n";
+                    break;
+                }
+                bool (*cmp)(const Item *, const Item *) = nullptr;
+                if (sChoice == 1)
+                    cmp = compareByName;
+                else if (sChoice == 2)
+                    cmp = compareBySize;
+                else if (sChoice == 3)
+                    cmp = compareByDate;
+                else if (sChoice == 4)
+                    cmp = compareByType;
+                if (cmp == nullptr)
+                {
+                    cout << "  [Error] Invalid sort choice!\n";
+                    break;
+                }
+                cout << "Reverse the order? (y/n): ";
+                cin >> rev;
+                sortCurrentFolder(cmp, rev == 'y' || rev == 'Y');
                 printLastMessage();
+                listCurrentFolder();
+                break;
             }
-            else if (tSub == 2)
+            case 11:
+                runAutomatedDemo();
+                break;
+            case 12:
             {
-                emptyTrash();
+                int sub = 0;
+                cout << "1. Edit File Content (>> operator) | 2. Rename Item: ";
+                if (!(cin >> sub))
+                {
+                    cin.clear();
+                    cin.ignore(1000, '\n');
+                    cout << "  [Error] Invalid option!\n";
+                    break;
+                }
+                if (sub == 1)
+                {
+                    cout << "Enter file name: ";
+                    cin >> name1;
+                    editFileContent(name1);
+                    printLastMessage();
+                }
+                else if (sub == 2)
+                {
+                    cout << "Enter current name and new name: ";
+                    cin >> name1 >> name2;
+                    renameItem(name1, name2);
+                    printLastMessage();
+                }
+                else
+                {
+                    cout << "  [Error] Invalid option!\n";
+                }
+                break;
             }
-            break;
+            case 13:
+            {
+                int tSub = 0;
+                listTrash();
+                cout << "\nTrash Options: 1. Restore Item | 2. Empty Trash | 0. Back: ";
+                if (!(cin >> tSub))
+                {
+                    cin.clear();
+                    cin.ignore(1000, '\n');
+                    cout << "  [Error] Invalid option!\n";
+                    break;
+                }
+                if (tSub == 1)
+                {
+                    cout << "Enter item name to restore to " << getCurrentPath() << ": ";
+                    cin >> name1;
+                    restoreFromTrash(name1);
+                    printLastMessage();
+                }
+                else if (tSub == 2)
+                {
+                    emptyTrash();
+                }
+                break;
+            }
+            default:
+                cout << "  [Error] Invalid choice!\n";
+            }
         }
-        default:
-            cout << "  [Error] Invalid choice!\n";
+        catch (const DuplicateNameException &e)
+        {
+            cout << "  [Error] Please choose a different name: " << e.what() << "\n";
+        }
+        catch (const FSException &e)
+        {
+            cout << "  [Error] " << e.getType() << ": " << e.what() << "\n";
         }
 
         if (cin.eof())
@@ -2950,212 +3185,227 @@ void Explorer::startShell()
             break;
         }
 
-        if (cmd == "exit")
+        try
         {
-            cout << "  [Info] Exiting shell...\n";
-            break;
-        }
-        else if (cmd == "ls")
-        {
-            while (cin.peek() == ' ' || cin.peek() == '\t')
+            if (cmd == "exit")
             {
-                cin.get();
+                cout << "  [Info] Exiting shell...\n";
+                break;
             }
-            if (cin.peek() == '\n' || cin.peek() == EOF)
+            else if (cmd == "ls")
             {
-                listCurrentFolder(false);
-            }
-            else
-            {
-                cin >> arg1;
-                if (arg1 == "-l")
+                while (cin.peek() == ' ' || cin.peek() == '\t')
                 {
-                    listCurrentFolder(true);
+                    cin.get();
+                }
+                if (cin.peek() == '\n' || cin.peek() == EOF)
+                {
+                    listCurrentFolder(false);
                 }
                 else
                 {
-                    cout << "  [Error] Unknown option '" << arg1 << "'. Use 'ls' or 'ls -l'.\n";
+                    cin >> arg1;
+                    if (arg1 == "-l")
+                    {
+                        listCurrentFolder(true);
+                    }
+                    else
+                    {
+                        cout << "  [Error] Unknown option '" << arg1 << "'. Use 'ls' or 'ls -l'.\n";
+                    }
                 }
             }
-        }
-        else if (cmd == "cd")
-        {
-            if (!(cin >> arg1))
-                break;
-            if (!openFolder(arg1))
-                printLastMessage();
-        }
-        else if (cmd == "pwd")
-        {
-            cout << "  " << getCurrentPath() << "\n";
-        }
-        else if (cmd == "mkdir")
-        {
-            if (!(cin >> arg1))
-                break;
-            createFolder(arg1);
-            printLastMessage();
-        }
-        else if (cmd == "touch")
-        {
-            if (!(cin >> arg1))
-                break;
-            cout << "Enter initial text content (press Enter for empty): ";
-            cin.ignore(1000, '\n');
-            getline(cin, arg2);
-            createFile(arg1, arg2);
-            printLastMessage();
-        }
-        else if (cmd == "cat")
-        {
-            if (!(cin >> arg1))
-                break;
-            readFileContent(arg1);
-        }
-        else if (cmd == "edit")
-        {
-            if (!(cin >> arg1))
-                break;
-            editFileContent(arg1);
-            printLastMessage();
-        }
-        else if (cmd == "select")
-        {
-            string rest;
-            getline(cin, rest);
-            handleSelectCommand(rest);
-            printLastMessage();
-        }
-        else if (cmd == "copy")
-        {
-            if (!(cin >> arg1))
-                break;
-            copyToClipboard(arg1);
-            printLastMessage();
-        }
-        else if (cmd == "cut")
-        {
-            if (!(cin >> arg1))
-                break;
-            cutToClipboard(arg1);
-            printLastMessage();
-        }
-        else if (cmd == "paste")
-        {
-            pasteClipboard();
-            printLastMessage();
-        }
-        else if (cmd == "rm")
-        {
-            if (!(cin >> arg1))
-                break;
-            moveToTrash(arg1);
-            printLastMessage();
-        }
-        else if (cmd == "trash")
-        {
-            listTrash();
-        }
-        else if (cmd == "restore")
-        {
-            if (!(cin >> arg1))
-                break;
-            restoreFromTrash(arg1);
-            printLastMessage();
-        }
-        else if (cmd == "emptytrash")
-        {
-            emptyTrash();
-        }
-        else if (cmd == "cp")
-        {
-            if (!(cin >> arg1 >> arg2))
-                break;
-            copyItem(arg1, arg2);
-            printLastMessage();
-        }
-        else if (cmd == "mv")
-        {
-            if (!(cin >> arg1 >> arg2))
-                break;
-            moveItem(arg1, arg2);
-            printLastMessage();
-        }
-        else if (cmd == "rename")
-        {
-            if (!(cin >> arg1 >> arg2))
-                break;
-            renameItem(arg1, arg2);
-            printLastMessage();
-        }
-        else if (cmd == "find")
-        {
-            if (!(cin >> arg1))
-                break;
-            searchItem(arg1);
-        }
-        else if (cmd == "tree")
-        {
-            showFullTree();
-        }
-        else if (cmd == "sort")
-        {
-            if (!(cin >> arg1))
-                break;
-            if (arg1 == "name")
+            else if (cmd == "cd")
             {
-                sortCurrentFolder(compareByName);
+                if (!(cin >> arg1))
+                    break;
+                if (!openFolder(arg1))
+                    printLastMessage();
+            }
+            else if (cmd == "pwd")
+            {
+                cout << "  " << getCurrentPath() << "\n";
+            }
+            else if (cmd == "mkdir")
+            {
+                if (!(cin >> arg1))
+                    break;
+                createFolder(arg1);
                 printLastMessage();
             }
-            else if (arg1 == "size")
+            else if (cmd == "touch")
             {
-                sortCurrentFolder(compareBySize);
+                if (!(cin >> arg1))
+                    break;
+                cout << "Enter initial text content (press Enter for empty): ";
+                cin.ignore(1000, '\n');
+                getline(cin, arg2);
+                createFile(arg1, arg2);
                 printLastMessage();
             }
-            else if (arg1 == "date")
+            else if (cmd == "cat")
             {
-                sortCurrentFolder(compareByDate);
+                if (!(cin >> arg1))
+                    break;
+                readFileContent(arg1);
+            }
+            else if (cmd == "edit")
+            {
+                if (!(cin >> arg1))
+                    break;
+                editFileContent(arg1);
                 printLastMessage();
             }
-            else if (arg1 == "type")
+            else if (cmd == "select")
             {
-                sortCurrentFolder(compareByType);
+                string rest;
+                getline(cin, rest);
+                handleSelectCommand(rest);
                 printLastMessage();
+            }
+            else if (cmd == "copy")
+            {
+                if (!(cin >> arg1))
+                    break;
+                copyToClipboard(arg1);
+                printLastMessage();
+            }
+            else if (cmd == "cut")
+            {
+                if (!(cin >> arg1))
+                    break;
+                cutToClipboard(arg1);
+                printLastMessage();
+            }
+            else if (cmd == "paste")
+            {
+                pasteClipboard();
+                printLastMessage();
+            }
+            else if (cmd == "rm")
+            {
+                if (!(cin >> arg1))
+                    break;
+                moveToTrash(arg1);
+                printLastMessage();
+            }
+            else if (cmd == "trash")
+            {
+                listTrash();
+            }
+            else if (cmd == "restore")
+            {
+                if (!(cin >> arg1))
+                    break;
+                restoreFromTrash(arg1);
+                printLastMessage();
+            }
+            else if (cmd == "emptytrash")
+            {
+                emptyTrash();
+            }
+            else if (cmd == "cp")
+            {
+                if (!(cin >> arg1 >> arg2))
+                    break;
+                copyItem(arg1, arg2);
+                printLastMessage();
+            }
+            else if (cmd == "mv")
+            {
+                if (!(cin >> arg1 >> arg2))
+                    break;
+                moveItem(arg1, arg2);
+                printLastMessage();
+            }
+            else if (cmd == "rename")
+            {
+                if (!(cin >> arg1 >> arg2))
+                    break;
+                renameItem(arg1, arg2);
+                printLastMessage();
+            }
+            else if (cmd == "find")
+            {
+                if (!(cin >> arg1))
+                    break;
+                searchItem(arg1);
+            }
+            else if (cmd == "tree")
+            {
+                showFullTree();
+            }
+            else if (cmd == "sort")
+            {
+                if (!(cin >> arg1))
+                    break;
+                if (arg1 == "name")
+                {
+                    sortCurrentFolder(compareByName);
+                    printLastMessage();
+                }
+                else if (arg1 == "size")
+                {
+                    sortCurrentFolder(compareBySize);
+                    printLastMessage();
+                }
+                else if (arg1 == "date")
+                {
+                    sortCurrentFolder(compareByDate);
+                    printLastMessage();
+                }
+                else if (arg1 == "type")
+                {
+                    sortCurrentFolder(compareByType);
+                    printLastMessage();
+                }
+                else
+                {
+                    cout << "  [Error] Invalid sort option '" << arg1 << "'. Use 'name', 'size', 'date', or 'type'.\n";
+                }
+            }
+            else if (cmd == "info")
+            {
+                if (!(cin >> arg1))
+                    break;
+                showItemInfo(arg1);
+            }
+            else if (cmd == "history")
+            {
+                showHistory();
+            }
+            else if (cmd == "clear")
+            {
+                for (int i = 0; i < 30; i++)
+                {
+                    cout << "\n";
+                }
+            }
+            else if (cmd == "help")
+            {
+                showHelp();
+            }
+            else if (cmd == "demo")
+            {
+                runAutomatedDemo();
+            }
+            else if (cmd == "menu")
+            {
+                startMenu();
             }
             else
             {
-                cout << "  [Error] Invalid sort option '" << arg1 << "'. Use 'name', 'size', 'date', or 'type'.\n";
+                cout << "  [Error] Unknown command '" << cmd << "'. Type 'help' to see valid commands.\n";
+                cin.ignore(1000, '\n');
             }
         }
-        else if (cmd == "info")
+        catch (const DuplicateNameException &e)
         {
-            if (!(cin >> arg1))
-                break;
-            showItemInfo(arg1);
+            cout << "  [Error] Please choose a different name: " << e.what() << "\n";
         }
-        else if (cmd == "clear")
+        catch (const FSException &e)
         {
-            for (int i = 0; i < 30; i++)
-            {
-                cout << "\n";
-            }
-        }
-        else if (cmd == "help")
-        {
-            showHelp();
-        }
-        else if (cmd == "demo")
-        {
-            runAutomatedDemo();
-        }
-        else if (cmd == "menu")
-        {
-            startMenu();
-        }
-        else
-        {
-            cout << "  [Error] Unknown command '" << cmd << "'. Type 'help' to see valid commands.\n";
-            cin.ignore(1000, '\n');
+            cout << "  [Error] " << e.getType() << ": " << e.what() << "\n";
         }
 
         if (cin.eof())
@@ -3165,7 +3415,15 @@ void Explorer::startShell()
 
 int main()
 {
-    Explorer app;
-    app.startDashboard();
+    try
+    {
+        Explorer app;
+        app.startDashboard();
+    }
+    catch (const FSException &e)
+    {
+        cout << "  [Error] " << e.getType() << ": " << e.what() << "\n";
+        return 1;
+    }
     return 0;
 }

@@ -5,6 +5,11 @@ using namespace std;
 
 DateTime::DateTime(int m, int d, int y, int hr, int min)
 {
+    month = 1;
+    day = 1;
+    year = 2026;
+    hour = 12;
+    minute = 0;
     setDateTime(m, d, y, hr, min);
 }
 
@@ -18,12 +23,10 @@ bool DateTime::isLeapYear(int y) const
     {
         return true;
     }
-
     else if (y % 4 == 0 && y % 100 != 0)
     {
         return true;
     }
-
     else
     {
         return false;
@@ -44,8 +47,7 @@ int DateTime::checkday(int Day) const
         return Day;
     }
 
-    cout << "Invalid Day Value" << endl;
-    return 1;
+    throw InvalidDateException("Invalid Day Value");
 }
 
 DateTime &DateTime::setDateTime(int m, int d, int y, int hr, int min)
@@ -57,51 +59,49 @@ DateTime &DateTime::setDateTime(int m, int d, int y, int hr, int min)
 
 DateTime &DateTime::setDate(int m, int d, int y)
 {
-    if (m > 0 && m <= 12)
+    if (m <= 0 || m > 12)
     {
-        month = m;
+        throw InvalidDateException("Invalid Month Value");
     }
 
-    else
+    if (y < 1970 || y > 2100)
     {
-        month = 1;
+        throw InvalidDateException("Invalid Year Value");
     }
 
-    if (y >= 1970 && y <= 2100)
+    int oldMonth = month;
+    int oldYear = year;
+    month = m;
+    year = y;
+
+    try
     {
-        year = y;
+        day = checkday(d);
+    }
+    catch (const InvalidDateException &)
+    {
+        month = oldMonth;
+        year = oldYear;
+        throw;
     }
 
-    else
-    {
-        year = 2026;
-    }
-
-    day = checkday(d);
     return *this;
 }
 
 DateTime &DateTime::setTime(int hr, int min)
 {
-    if (hr >= 0 && hr < 24)
+    if (hr < 0 || hr >= 24)
     {
-        hour = hr;
+        throw InvalidDateException("Invalid Hour Value");
     }
 
-    else
+    if (min < 0 || min >= 60)
     {
-        hour = 12;
+        throw InvalidDateException("Invalid Minute Value");
     }
 
-    if (min >= 0 && min < 60)
-    {
-        minute = min;
-    }
-
-    else
-    {
-        minute = 0;
-    }
+    hour = hr;
+    minute = min;
 
     return *this;
 }

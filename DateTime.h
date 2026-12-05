@@ -2,6 +2,7 @@
 #define DATETIME_H
 
 #include <iostream>
+#include "Exceptions.h"
 using namespace std;
 
 class DateTime
@@ -16,6 +17,7 @@ private:
     int year;
     int hour;
     int minute;
+
     int checkday(int) const;
     bool isLeapYear(int) const;
 
